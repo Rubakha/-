@@ -1,0 +1,111 @@
+"""Бот металлообработки, этап 1. Запуск: python -m pytest tests/test_metalbot.py -q"""
+import json
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from metalbot.extract import extract_job, parse_json
+from metalbot.flow import Session, apply_correction
+from metalbot.materials import calc_blank
+from metalbot.model import job_from_dict
+from metalbot.norms import calc_operation, load_norms
+from metalbot.report import build_report
+
+SHEET = {"name": "Кронштейн", "material": "steel", "grade": "Ст3", "blank_type": "plate",
+         "blank_dims": {"length_mm": 3000, "width_mm": 1500, "thickness_mm": 10}, "qty": 1,
+         "operations": [{"key": "cutting", "driver_value": 4, "tools": ["сопло 1,5"], "note": "резка по контуру"},
+                        {"key": "bending", "driver_value": 2}, {"key": "bad_key", "driver_value": 1}]}
+
+
+def test_sheet_mass_matches_known_value():
+    r = calc_blank("steel", "plate", SHEET["blank_dims"], 1)
+    assert r.mass_kg == pytest.approx(353.25)
+
+
+def test_round_and_pipe_and_reserve():
+    r = calc_blank("steel", "round", {"diameter_mm": 100, "length_mm": 1000}, 2, reserve_pct=10)
+    assert r.mass_kg == pytest.approx(61.65, abs=0.01)  # pi/4*0.01*1*7850
+    assert r.total_kg == pytest.approx(61.65 * 2 * 1.1, abs=0.05)
+    p = calc_blank("steel", "pipe", {"diameter_mm": 57, "wall_mm": 3, "length_mm": 1000}, 1)
+    assert p.mass_kg == pytest.approx(3.14159 * 0.054 * 0.003 * 7850, abs=0.01)
+
+
+@pytest.mark.parametrize("args", [
+    ("steel", "plate", {"length_mm": 100}, 1), ("steel", "plate", SHEET["blank_dims"], 0),
+    ("gold", "plate", SHEET["blank_dims"], 1), ("steel", "pipe", {"diameter_mm": 10, "wall_mm": 6, "length_mm": 5}, 1),
+    ("steel", "cube", {}, 1)])
+def test_blank_errors(args):
+    with pytest.raises(ValueError):
+        calc_blank(*args)
+
+
+def test_operation_time():
+    t = calc_operation(load_norms(), "bending", 2, 10)
+    assert t.per_piece_min == 2.0 and t.total_min == 2.0 * 10 + 20
+    with pytest.raises(ValueError):
+        calc_operation(load_norms(), "nope", 1, 1)
+
+
+def test_job_validation_drops_garbage():
+    j = job_from_dict({"material": "unobtainium", "blank_type": "plate", "blank_dims": {"length_mm": "abc"},
+                       "qty": "-5", "operations": [{"key": "cutting", "driver_value": "x"}, "junk"]})
+    assert j.material == "" and j.qty == 0 and not j.blank_dims
+    assert [o.key for o in j.operations] == ["cutting"] and j.operations[0].driver_value == 1.0
+    assert set(j.missing_fields()) >= {"material", "qty", "length_mm"}
+
+
+def test_flow_asks_then_reports():
+    d = dict(SHEET); d.pop("qty"); d.pop("grade")
+    s = Session(job_from_dict(d))
+    assert "Сколько" in s.next_question()
+    assert s.answer("abc") and s.answer("0")
+    assert s.answer("5") is None
+    assert "Марка" in s.next_question(); assert s.answer("Ст3") is None
+    assert "Запас" in s.next_question(); assert s.answer("150")
+    assert s.answer("12") is None
+    s.next_question(); s.answer("нет"); s.next_question(); s.answer("не важен")
+    assert s.next_question() is None
+    text = build_report(s.job)
+    assert "353,25" not in text and "353.25" in text and "заглушка" in text
+    assert "ИТОГО" in text and "bad_key" not in text
+
+
+def test_report_refuses_incomplete():
+    with pytest.raises(ValueError):
+        build_report(job_from_dict({"material": "steel"}))
+
+
+def test_corrections():
+    s = Session(job_from_dict(SHEET))
+    s.next_question()
+    assert apply_correction(s, "количество: 20") is None and s.job.qty == 20
+    assert apply_correction(s, "толщина: 12") is None and s.job.blank_dims["thickness_mm"] == 12
+    assert apply_correction(s, "толщина: -1")
+    assert apply_correction(s, "привет") == "not_correction"
+    assert apply_correction(s, "материал: золото") not in (None, "not_correction")
+
+
+def test_parse_json_with_noise():
+    assert parse_json('Вот:\n```json\n{"a": 1}\n```')["a"] == 1
+    with pytest.raises(ValueError):
+        parse_json("нет json")
+
+
+def test_extract_with_fake_client(tmp_path):
+    from reportlab.pdfgen import canvas
+    f = tmp_path / "d.pdf"
+    c = canvas.Canvas(str(f)); c.drawString(100, 750, "Kronshtejn St3 10mm"); c.save()
+
+    class R:  # поддельный ответ модели
+        content = [type("B", (), {"text": json.dumps(SHEET)})()]
+
+    class C:
+        class messages:
+            @staticmethod
+            def create(**kw):
+                assert kw["messages"][0]["content"][0]["type"] == "image"
+                return R()
+    j = extract_job(f.read_bytes(), client=C())
+    assert j.material == "steel" and j.qty == 1 and len(j.operations) == 2
