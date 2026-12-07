@@ -156,3 +156,48 @@ def test_profile_rejects_bad_rows(tmp_path):
     wb = load_workbook(f); wb["Станки"].append(["У", "Станок", "нет_такой", 1, 1, None, None]); wb.save(f)
     with pytest.raises(ValueError):
         load_profile(f)
+
+
+def _run_interview(answers):
+    from metalbot.interview.engine import Interview
+    iv = Interview()
+    errs = []
+    for a in answers:
+        assert iv.next_question(), "вопросы кончились раньше ответов"
+        e = iv.answer(a)
+        if e:
+            errs.append(e)
+    return iv, errs
+
+
+FULL = ["ООО Пример",
+        "Лазер", "Заготовительный", "1", "3000", "500", "3000", "12", "да",
+        "Листогиб", "Гибочный", "5", "1500", "не знаю", "2500", "не знаю", "нет",
+        "2,5", "15",         # норма и подготовка резки
+        "1,0", "не знаю",    # гибка
+        "steel", "Ст3", "95", "нет", "20", "10"]
+
+
+def test_interview_builds_profile_roundtrip(tmp_path):
+    from metalbot.interview.engine import Interview  # noqa: F401
+    from metalbot.profile import load_profile, write_profile_xlsx
+    iv, errs = _run_interview(FULL)
+    assert iv.finished and not errs
+    p = iv.profile()
+    assert [m["name"] for m in p["machines"]] == ["Лазер", "Листогиб"]
+    assert p["machines"][1]["worker_rate"] == 0.0 and p["machines"][1]["max_thickness_mm"] is None
+    assert p["norms"]["cutting"] == {"min_per_unit": 2.5, "setup_min": 15.0, "section": "Заготовительный"}
+    assert "setup:bending" in "".join(iv.unknowns)
+    f = tmp_path / "out.xlsx"
+    write_profile_xlsx(p, str(f))
+    back = load_profile(str(f))
+    assert back["machines"][0]["ops"] == ["cutting"] and back["norms"]["bending"]["min_per_unit"] == 1.0
+    assert back["prices"][("steel", "Ст3")]["price"] == 95 and back["general"] == {"overhead_pct": 20.0, "reserve_pct": 10.0}
+
+
+def test_interview_validation_and_warnings():
+    iv, errs = _run_interview(["Завод", "Станок", "Уч", "99", "1", "0", "5", "не знаю", "не знаю", "не знаю", "нет", "1", "1",
+                               "steel", "-", "95000", "нет", "не знаю", "не знаю"])
+    assert len(errs) == 2 and "Номера" in errs[0] and "Больше нуля" in errs[1]
+    assert any("необычно" in w for w in iv.warnings) and any("за тонну" in w for w in iv.warnings)
+    assert iv.finished

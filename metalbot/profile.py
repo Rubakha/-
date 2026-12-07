@@ -126,3 +126,26 @@ def profile_path() -> str:
 def current_profile():
     p = profile_path()
     return load_profile(p) if os.path.exists(p) else None
+
+
+def write_profile_xlsx(prof: dict, path: str) -> None:
+    """Записывает профиль в тот же Excel-формат, что читает load_profile."""
+    from openpyxl import Workbook
+    wb = Workbook()
+    wb.remove(wb.active)
+    ops = load_norms()["operations"]
+    ws = wb.create_sheet("Нормы"); ws.append(SHEETS["Нормы"])
+    for k, n in ops.items():
+        v = prof["norms"].get(k)
+        ws.append([k, n["name"], v["section"] if v else "", v["min_per_unit"] if v else None, v["setup_min"] if v else None])
+    ws = wb.create_sheet("Станки"); ws.append(SHEETS["Станки"])
+    for m in prof["machines"]:
+        ws.append([m["section"], m["name"], ",".join(m["ops"]), m["machine_rate"], m["worker_rate"],
+                   m["max_length_mm"], m["max_thickness_mm"]])
+    ws = wb.create_sheet("Металл"); ws.append(SHEETS["Металл"])
+    for (mat, grade), v in prof["prices"].items():
+        ws.append([mat, grade, v["price"], v["date"]])
+    ws = wb.create_sheet("Общее"); ws.append(SHEETS["Общее"])
+    for name, key in GENERAL_KEYS.items():
+        ws.append([name, prof["general"].get(key)])
+    wb.save(path)

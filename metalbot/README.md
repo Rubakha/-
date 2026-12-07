@@ -6,3 +6,4 @@
 - Расчёт без Telegram: `python -m metalbot.cli metalbot/example_job.json`.
 - Тесты: `python -m pytest tests/test_metalbot.py -q`.
 - Не проверено на реальном чертеже и реальном API: в тестах ответ модели подставной.
+- Интервью клиента: `metalbot/interview/` (сценарий, промпты, выгрузка профиля в Excel). Пробный прогон: `python -m metalbot.interview.cli профиль.xlsx`.
