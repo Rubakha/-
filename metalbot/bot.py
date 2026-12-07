@@ -15,6 +15,23 @@ WELCOME = ("Пришлите чертёж детали в PDF (до 10 МБ). Я
            "Цифры проверяйте, техпроцесс утверждает технолог.")
 
 
+BTN_NEW = "Новый чертёж"
+BTN_DB = "База данных"
+
+
+def db_text(norms: dict | None = None) -> str:
+    """Раздел «База данных»: пока показывает нормы, по которым идёт расчёт."""
+    from .norms import is_placeholder, load_norms
+    norms = norms or load_norms()
+    L = ["БАЗА ДАННЫХ (версия 1)", "Нормы времени, по которым считаю:"]
+    for k, n in norms["operations"].items():
+        L.append(f"- {n['name']}: {n['min_per_unit']:g} мин на единицу ({n['driver_name']}), подготовка {n['setup_min']:g} мин")
+    if is_placeholder(norms):
+        L.append("\nЭто условные нормы-заглушка, НЕ нормы вашего завода.")
+    L.append("Скоро: станки, персонал, нормы вашего цеха, история чертежей. Что добавить первым?")
+    return "\n".join(L)
+
+
 def summary(job) -> str:
     L = ["Что я понял по чертежу:"]
     L.append(f"- Деталь: {job.name or '?'}")
@@ -33,10 +50,21 @@ def run():
     if not token:
         raise SystemExit("Задайте METALBOT_TOKEN")
     bot = telebot.TeleBot(token)
+    menu = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True)
+    menu.row(BTN_NEW, BTN_DB)
 
     @bot.message_handler(commands=["start", "help"])
     def start(m):
-        bot.send_message(m.chat.id, WELCOME)
+        bot.send_message(m.chat.id, WELCOME, reply_markup=menu)
+
+    @bot.message_handler(func=lambda m: m.text == BTN_NEW)
+    def new_drawing(m):
+        SESSIONS.pop(m.chat.id, None)
+        bot.send_message(m.chat.id, "Пришлите чертёж детали в PDF (до 10 МБ).", reply_markup=menu)
+
+    @bot.message_handler(func=lambda m: m.text == BTN_DB)
+    def database(m):
+        bot.send_message(m.chat.id, db_text(), reply_markup=menu)
 
     @bot.message_handler(content_types=["document"])
     def doc(m):

@@ -109,3 +109,9 @@ def test_extract_with_fake_client(tmp_path):
                 return R()
     j = extract_job(f.read_bytes(), client=C())
     assert j.material == "steel" and j.qty == 1 and len(j.operations) == 2
+
+
+def test_db_menu_text_shows_placeholder_warning():
+    from metalbot.bot import BTN_DB, BTN_NEW, db_text
+    t = db_text()
+    assert "заглушка" in t and "Резка" in t and BTN_NEW and BTN_DB
