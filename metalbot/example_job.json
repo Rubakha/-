@@ -1,0 +1,7 @@
+{"name": "Кронштейн (условный пример)", "material": "steel", "grade": "Ст3", "blank_type": "plate",
+ "blank_dims": {"length_mm": 300, "width_mm": 200, "thickness_mm": 10}, "qty": 40, "reserve_pct": 10,
+ "coating": "порошковая покраска",
+ "operations": [{"key": "cutting", "driver_value": 1.2, "tools": ["лазер, сопло 1,5"], "note": "резка по контуру"},
+                {"key": "drilling", "driver_value": 4, "tools": ["сверло Ø8,5"], "note": "4 отверстия"},
+                {"key": "bending", "driver_value": 2, "tools": ["пуансон 88°"], "note": "2 гиба"},
+                {"key": "coating", "driver_value": 0.15, "note": "порошковая покраска"}]}
