@@ -5,6 +5,7 @@ import os
 from .extract import MAX_BYTES, extract_job
 from .flow import Session, apply_correction
 from .materials import BLANK_TYPES, MATERIAL_NAMES
+from .profile import current_profile, load_profile, profile_path, template_bytes
 from .report import build_report
 
 log = logging.getLogger("metalbot")
@@ -19,16 +20,22 @@ BTN_NEW = "Новый чертёж"
 BTN_DB = "База данных"
 
 
-def db_text(norms: dict | None = None) -> str:
-    """Раздел «База данных»: пока показывает нормы, по которым идёт расчёт."""
+def db_text(norms: dict | None = None, profile: dict | None = None) -> str:
+    """Раздел «База данных»: профиль завода или условные нормы."""
     from .norms import is_placeholder, load_norms
-    norms = norms or load_norms()
-    L = ["БАЗА ДАННЫХ (версия 1)", "Нормы времени, по которым считаю:"]
+    from .profile import merged_norms
+    norms = norms or (merged_norms(profile) if profile else load_norms())
+    L = ["БАЗА ДАННЫХ", "Нормы времени, по которым считаю:"]
     for k, n in norms["operations"].items():
         L.append(f"- {n['name']}: {n['min_per_unit']:g} мин на единицу ({n['driver_name']}), подготовка {n['setup_min']:g} мин")
     if is_placeholder(norms):
         L.append("\nЭто условные нормы-заглушка, НЕ нормы вашего завода.")
-    L.append("Скоро: станки, персонал, нормы вашего цеха, история чертежей. Что добавить первым?")
+    if profile:
+        L.append(f"\nСтанков в профиле: {len(profile['machines'])}; цен на металл: {len(profile['prices'])}.")
+        L += [f"- {m['name']} ({m['section'] or 'участок не указан'}): {m['machine_rate']:g} ₽/ч станок, {m['worker_rate']:g} ₽/ч рабочий" for m in profile['machines'][:15]]
+    else:
+        L.append("\nПрофиль завода не загружен: нет станков, цен на металл, накладных.")
+    L.append("Чтобы заполнить: скачайте шаблон Excel (кнопка ниже), заполните листы и пришлите файл мне (может только администратор).")
     return "\n".join(L)
 
 
@@ -52,6 +59,7 @@ def run():
     bot = telebot.TeleBot(token)
     menu = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True)
     menu.row(BTN_NEW, BTN_DB)
+    admin = os.getenv("METALBOT_ADMIN_ID", "")
 
     @bot.message_handler(commands=["start", "help"])
     def start(m):
@@ -64,11 +72,32 @@ def run():
 
     @bot.message_handler(func=lambda m: m.text == BTN_DB)
     def database(m):
-        bot.send_message(m.chat.id, db_text(), reply_markup=menu)
+        try:
+            prof = current_profile()
+        except Exception as e:  # noqa: BLE001
+            prof = None
+            bot.send_message(m.chat.id, f"Профиль не читается: {e}")
+        bot.send_message(m.chat.id, db_text(profile=prof), reply_markup=menu)
+        import io
+        f = io.BytesIO(template_bytes()); f.name = "шаблон_профиля_завода.xlsx"
+        bot.send_document(m.chat.id, f, caption="Шаблон профиля завода: нормы, станки, цены металла, накладные.")
 
     @bot.message_handler(content_types=["document"])
     def doc(m):
         d = m.document
+        if (d.file_name or "").lower().endswith(".xlsx"):
+            if not admin or str(m.from_user.id) != admin:
+                return bot.reply_to(m, "Загружать профиль завода может только администратор.")
+            tmp = profile_path() + ".new"
+            with open(tmp, "wb") as fh:
+                fh.write(bot.download_file(bot.get_file(d.file_id).file_path))
+            try:
+                prof = load_profile(tmp)
+            except Exception as e:  # noqa: BLE001
+                os.remove(tmp)
+                return bot.reply_to(m, f"Профиль не принят: {e}")
+            os.replace(tmp, profile_path())
+            return bot.reply_to(m, "Профиль принят.\n" + db_text(profile=prof))
         if not (d.mime_type == "application/pdf" or (d.file_name or "").lower().endswith(".pdf")):
             return bot.reply_to(m, "Нужен PDF.")
         if d.file_size and d.file_size > MAX_BYTES:
@@ -111,7 +140,7 @@ def _ask(bot, chat_id, s):
     if q:
         return bot.send_message(chat_id, q)
     try:
-        bot.send_message(chat_id, build_report(s.job))
+        bot.send_message(chat_id, build_report(s.job, profile=current_profile()))
     except ValueError as e:
         bot.send_message(chat_id, f"Не могу посчитать: {e}")
     SESSIONS.pop(chat_id, None)

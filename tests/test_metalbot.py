@@ -115,3 +115,44 @@ def test_db_menu_text_shows_placeholder_warning():
     from metalbot.bot import BTN_DB, BTN_NEW, db_text
     t = db_text()
     assert "заглушка" in t and "Резка" in t and BTN_NEW and BTN_DB
+
+
+def _filled_profile(tmp_path):
+    from openpyxl import load_workbook
+    from metalbot.profile import template_bytes
+    f = tmp_path / "p.xlsx"
+    f.write_bytes(template_bytes())
+    wb = load_workbook(f)
+    for r in wb["Нормы"].iter_rows(min_row=2, max_row=9):
+        r[3].value, r[4].value, r[2].value = 3.0, 10, "Участок 1"
+    wb["Станки"].append(["Участок 1", "Лазер", "cutting,drilling", 3000, 500, 3000, 12])
+    wb["Станки"].append(["Участок 2", "Листогиб", "bending", 1500, 500, 2500, 6])
+    wb["Металл"]["C2"].value = 100
+    for r in wb["Общее"].iter_rows(min_row=2):
+        if r[0].value == "накладные %":
+            r[1].value = 20
+    wb.save(f)
+    return str(f)
+
+
+def test_profile_costs_and_warnings(tmp_path):
+    from metalbot.profile import load_profile
+    prof = load_profile(_filled_profile(tmp_path))
+    assert len(prof["machines"]) == 2 and prof["general"]["overhead_pct"] == 20
+    job = job_from_dict(SHEET)
+    job.reserve_pct = 0
+    text = build_report(job, profile=prof)
+    assert "35325₽" in text.replace(" ", "")       # 353,25 кг × 100 ₽/кг
+    assert "станок: Лазер" in text
+    assert "длиннее предела станка «Листогиб»" in text   # 3000 > 2500
+    assert "толщина 10 мм больше предела станка «Листогиб»" in text   # 10 > 6
+    assert "заглушка" not in text.lower()
+
+
+def test_profile_rejects_bad_rows(tmp_path):
+    from openpyxl import load_workbook
+    from metalbot.profile import load_profile
+    f = _filled_profile(tmp_path)
+    wb = load_workbook(f); wb["Станки"].append(["У", "Станок", "нет_такой", 1, 1, None, None]); wb.save(f)
+    with pytest.raises(ValueError):
+        load_profile(f)
